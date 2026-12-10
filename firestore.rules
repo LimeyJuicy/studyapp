@@ -1,0 +1,48 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function creator() {
+      return request.auth != null && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/creators/$(request.auth.uid));
+    }
+    function deckPath(id) { return /databases/$(database)/documents/decks/$(id); }
+    function validDeck(data) {
+      return data.keys().hasOnly(['title', 'unit', 'ownerId', 'cardCount', 'revision', 'createdAt', 'updatedAt'])
+        && data.keys().hasAll(['title', 'unit', 'ownerId', 'cardCount', 'revision', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 120 && data.title.matches('.*[^\\s].*')
+        && data.unit is string && data.unit.size() <= 60
+        && data.ownerId == request.auth.uid
+        && data.cardCount is int && data.cardCount >= 1 && data.cardCount <= 100
+        && data.revision is int && data.revision >= 1
+        && data.createdAt is timestamp && data.updatedAt == request.time;
+    }
+    match /creators/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+    match /decks/{deckId} {
+      allow read: if true;
+      allow create: if creator() && validDeck(request.resource.data)
+        && request.resource.data.revision == 1 && request.resource.data.createdAt == request.time;
+      allow update: if creator() && resource.data.ownerId == request.auth.uid
+        && validDeck(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.revision == resource.data.revision + 1;
+      allow delete: if creator() && resource.data.ownerId == request.auth.uid;
+      match /cards/{cardId} {
+        allow read: if exists(deckPath(deckId));
+        allow create, update: if creator()
+          && getAfter(deckPath(deckId)).data.ownerId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['front', 'back', 'position'])
+          && request.resource.data.keys().hasAll(['front', 'back', 'position'])
+          && request.resource.data.front is string && request.resource.data.front.size() > 0 && request.resource.data.front.size() <= 2000
+          && request.resource.data.back is string && request.resource.data.back.size() > 0 && request.resource.data.back.size() <= 2000
+          && request.resource.data.front.matches('(?s).*[^\\s].*') && request.resource.data.back.matches('(?s).*[^\\s].*')
+          && request.resource.data.position is int && request.resource.data.position >= 0
+          && request.resource.data.position < getAfter(deckPath(deckId)).data.cardCount
+          && cardId == string(request.resource.data.position);
+        allow delete: if creator() && get(deckPath(deckId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}
